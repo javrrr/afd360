@@ -5,7 +5,7 @@ import type {
 import { Construct, type Resource } from "../core/construct.js";
 import type { Stack } from "../core/app.js";
 import { hashProps } from "../core/hash.js";
-import { retryOn5xx, isNotFound } from "../client/retry.js";
+import { retryOn, retryOn5xx, is5xx, errBodyIncludes, isNotFound } from "../client/retry.js";
 import type { DMO } from "./dmo.js";
 import type { Mapping } from "./mapping.js";
 
@@ -205,12 +205,36 @@ export const RelationshipResource: Resource<
         },
       ],
     } as Parameters<Data360Client["dataModelObjects"]["createRelationships"]>[1];
-    const result = await retryOn5xx(() =>
-      ctx.client.dataModelObjects.createRelationships(
-        props.sourceObjectName,
-        body,
-        { dataspace: props.dataSpace },
-      ),
+    // A freshly created DLO→DMO Mapping activates asynchronously; calling
+    // createRelationships milliseconds after Mapping.create can 400 with
+    // `INVALID_INPUT: "No ObjectSourceTargetMap is ACTIVE for the DMO: …"`.
+    // Retry that transient activation window (same pattern as SearchIndex,
+    // CalculatedInsight, and DataAction).
+    const isMappingNotActive = (err: unknown): boolean =>
+      errBodyIncludes(err, "No ObjectSourceTargetMap");
+    const result = await retryOn(
+      () =>
+        ctx.client.dataModelObjects.createRelationships(
+          props.sourceObjectName,
+          body,
+          { dataspace: props.dataSpace },
+        ),
+      (err) => is5xx(err) || isMappingNotActive(err),
+      {
+        attempts: 6,
+        intervalMs: 10_000,
+        backoff: 1.2,
+        maxIntervalMs: 20_000,
+        jitter: 0,
+        onRetry: (err, attempt, total) => {
+          if (isMappingNotActive(err)) {
+            process.stderr.write(
+              `  waiting for ObjectSourceTargetMap to become ACTIVE before creating ` +
+                `Relationship on "${props.sourceObjectName}" (attempt ${attempt}/${total})…\n`,
+            );
+          }
+        },
+      },
     );
     // Defensive: the SDK returns `undefined` for 204 responses, and the
     // Connect API occasionally returns 201 with a body but with the SDK's

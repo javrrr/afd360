@@ -113,6 +113,54 @@ describe("RelationshipResource.create", () => {
     expect(rel["cardinality"]).toBe("ManyToOne");
     expect(rel["dataSpaceName"]).toBe("default");
   });
+
+  it("retries transient 400 'No ObjectSourceTargetMap is ACTIVE' after fresh Mapping create", async () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = mockCtx();
+      const create = ctx.client.dataModelObjects.createRelationships as ReturnType<typeof vi.fn>;
+      create
+        .mockRejectedValueOnce({
+          status: 400,
+          body: [
+            {
+              errorCode: "INVALID_INPUT",
+              message:
+                "No ObjectSourceTargetMap is ACTIVE for the DMO: A__dlm. Check that the mapping is active for the DMO in Data Streams.",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          relationships: [
+            {
+              id: "rel-after-retry",
+              name: "B_fk_c_rel_B_dlm_999",
+              sourceField: { name: "B_fk__c" },
+              sourceObject: { name: "A__dlm" },
+              targetField: { name: "Id__c" },
+              targetObject: { name: "B__dlm" },
+              cardinality: "ManyToOne",
+            },
+          ],
+        });
+
+      const promise = RelationshipResource.create(ctx, {
+        sourceObjectName: "A__dlm",
+        targetObjectName: "B__dlm",
+        sourceFieldName: "B_fk__c",
+        targetFieldName: "Id__c",
+        cardinality: "ManyToOne",
+        relationshipOwner: "DataCloud",
+        dataSpace: "default",
+      });
+      await vi.runAllTimersAsync();
+      const out = await promise;
+      expect(out.id).toBe("rel-after-retry");
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("RelationshipResource.delete", () => {
