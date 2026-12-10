@@ -2,6 +2,7 @@ import type { Data360Client } from "data-360-sdk";
 import { Construct, type Resource, type ResourceContext } from "../core/construct.js";
 import type { Stack, DeployedRef } from "../core/app.js";
 import { hashProps } from "../core/hash.js";
+import { connectRequest } from "../client/rest.js";
 import { retryOn5xx, errBodyIncludes, isNotFound } from "../client/retry.js";
 import { pollUntil, PollTimeoutError } from "../core/poll.js";
 import { DataStream } from "./data-stream.js";
@@ -133,11 +134,54 @@ export const MappingResource: Resource<MappingResourceProps, MappingOutput> = {
       return toOutput(result as never, eff);
     } catch (err) {
       // Quirk B4 — createMappings throws DUPLICATE_DLO_TO_DMO_MAPPING when a
-      // mapping already exists with the same (dlo, dmo, dataSpace). Treat as
-      // an idempotent success: look up the existing one and return it.
+      // mapping already exists with the same (dlo, dmo, dataSpace). Since
+      // Mapping.delete is a no-op (Data Cloud refuses DELETE on a DMO's sole
+      // DLO mapping with 500 INTERNAL_ERROR), a Day-2 edit to `fieldMappings`
+      // hits this branch during recreate. Never blindly return the unchanged
+      // mapping: inspect live `fieldMappings`, reconcile any missing pairs via
+      // the live-verified field-mappings PATCH endpoint, and verify via GET
+      // read-back so edits are never silently dropped while stamping a new hash.
       if (errBodyIncludes(err, "DUPLICATE_DLO_TO_DMO_MAPPING")) {
-        const existing = await lookup(ctx, props.targetDmoName, sourceDlo, props.dataSpace);
-        if (existing) return existing;
+        const existing = await lookupWithFields(ctx, props.targetDmoName, sourceDlo, props.dataSpace);
+        if (existing) {
+          if (existing.fieldMappings && props.fieldMappings.length > 0) {
+            const missing = findMissingFieldMappings(props.fieldMappings, existing.fieldMappings);
+            if (missing.length > 0 && existing.output.developerName) {
+              const first = missing[0]!;
+              const fieldMapName = `${first.source}_fieldmap_${first.target}`;
+              await retryOn5xx(() =>
+                connectRequest(ctx.session, {
+                  method: "PATCH",
+                  path:
+                    `/ssot/data-model-object-mappings/${encodeURIComponent(existing.output.developerName)}` +
+                    `/field-mappings/${encodeURIComponent(fieldMapName)}` +
+                    `?dataspace=${encodeURIComponent(props.dataSpace)}`,
+                  body,
+                }),
+              );
+              const verified = await lookupWithFields(
+                ctx,
+                props.targetDmoName,
+                sourceDlo,
+                props.dataSpace,
+                existing.output.developerName,
+              );
+              const stillMissing = verified?.fieldMappings
+                ? findMissingFieldMappings(props.fieldMappings, verified.fieldMappings)
+                : missing;
+              if (stillMissing.length > 0) {
+                const desc = stillMissing.map((m) => `${m.source}→${m.target}`).join(", ");
+                throw new Error(
+                  `Mapping update for DLO "${sourceDlo}" → DMO "${props.targetDmoName}" did not persist ` +
+                    `authored field mapping(s) on read-back: ${desc}. Recreate the target DMO or check ` +
+                    `field type compatibility on the org.`,
+                );
+              }
+              return verified?.output ?? existing.output;
+            }
+          }
+          return existing.output;
+        }
         // If we somehow can't find it after the duplicate error, surface the
         // original error — something genuinely strange is going on.
       }
@@ -215,12 +259,24 @@ async function resolveDloName(ctx: ResourceContext, derivedName: string): Promis
   }
   const token = derivedName.replace(/__dll$/i, "");
   try {
-    const list = await ctx.client.dataLakeObjects.list();
-    const items =
-      (list as { dataLakeObjects?: Array<{ name?: string; developerName?: string }> })
-        .dataLakeObjects ??
-      (list as { data?: Array<{ name?: string; developerName?: string }> }).data ??
-      [];
+    const items: Array<{ name?: string; developerName?: string }> = [];
+    const dloSvc = ctx.client.dataLakeObjects as unknown as {
+      listAll?: () => AsyncIterable<{ name?: string; developerName?: string }>;
+      list?: () => Promise<unknown>;
+    };
+    if (typeof dloSvc.listAll === "function") {
+      for await (const d of dloSvc.listAll()) {
+        items.push(d);
+      }
+    } else if (typeof dloSvc.list === "function") {
+      const list = await dloSvc.list();
+      const pageItems =
+        (list as { dataLakeObjects?: Array<{ name?: string; developerName?: string }> })
+          .dataLakeObjects ??
+        (list as { data?: Array<{ name?: string; developerName?: string }> }).data ??
+        [];
+      items.push(...pageItems);
+    }
     const nameOf = (d: { name?: string; developerName?: string }) =>
       d.name ?? d.developerName ?? "";
     // A Mapping always sources the DATA DLO, never the PR_ profile sibling.
@@ -373,13 +429,32 @@ async function validateSourceFields(
   );
 }
 
-async function lookup(
+interface LiveFieldMapping {
+  readonly sourceFieldDeveloperName?: string;
+  readonly targetFieldDeveloperName?: string;
+}
+
+function findMissingFieldMappings(
+  authored: ReadonlyArray<FieldMapping>,
+  live: ReadonlyArray<LiveFieldMapping>,
+): FieldMapping[] {
+  const present = new Set(
+    live.map(
+      (f) => `${(f.sourceFieldDeveloperName ?? "").toLowerCase()}::${(f.targetFieldDeveloperName ?? "").toLowerCase()}`,
+    ),
+  );
+  return authored.filter(
+    (a) => !present.has(`${a.source.toLowerCase()}::${a.target.toLowerCase()}`),
+  );
+}
+
+async function lookupWithFields(
   ctx: { client: Data360Client },
   dmoName: string,
   dloName: string,
   dataSpace: string,
   preferredDeveloperName?: string,
-): Promise<MappingOutput | null> {
+): Promise<{ output: MappingOutput; fieldMappings?: ReadonlyArray<LiveFieldMapping> } | null> {
   try {
     const result = await ctx.client.dataModelObjects.listMappings({
       dmoDeveloperName: dmoName,
@@ -390,6 +465,7 @@ async function lookup(
       developerName?: string;
       sourceEntityDeveloperName?: string;
       targetEntityDeveloperName?: string;
+      fieldMappings?: ReadonlyArray<LiveFieldMapping>;
     }> }).objectSourceTargetMaps ?? [];
     const match =
       (preferredDeveloperName &&
@@ -401,10 +477,13 @@ async function lookup(
       );
     if (!match) return null;
     return {
-      developerName: match.developerName ?? "",
-      sourceEntityDeveloperName: match.sourceEntityDeveloperName ?? dloName,
-      targetEntityDeveloperName: match.targetEntityDeveloperName ?? dmoName,
-      dataSpace,
+      output: {
+        developerName: match.developerName ?? "",
+        sourceEntityDeveloperName: match.sourceEntityDeveloperName ?? dloName,
+        targetEntityDeveloperName: match.targetEntityDeveloperName ?? dmoName,
+        dataSpace,
+      },
+      ...(Array.isArray(match.fieldMappings) ? { fieldMappings: match.fieldMappings } : {}),
     };
   } catch (err) {
     // The SDK's ConnectionsService.listMappings override normalizes the
@@ -413,6 +492,17 @@ async function lookup(
     if (isNotFound(err)) return null;
     throw err;
   }
+}
+
+async function lookup(
+  ctx: { client: Data360Client },
+  dmoName: string,
+  dloName: string,
+  dataSpace: string,
+  preferredDeveloperName?: string,
+): Promise<MappingOutput | null> {
+  const found = await lookupWithFields(ctx, dmoName, dloName, dataSpace, preferredDeveloperName);
+  return found?.output ?? null;
 }
 
 interface MappingOpts {
