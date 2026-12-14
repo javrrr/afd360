@@ -211,6 +211,9 @@ export const RelationshipResource: Resource<
     // Retry that transient activation window (same pattern as SearchIndex,
     // CalculatedInsight, and DataAction).
     const isMappingNotActive = (err: unknown): boolean =>
+      typeof err === "object" &&
+      err !== null &&
+      (err as { status?: unknown }).status === 400 &&
       errBodyIncludes(err, "No ObjectSourceTargetMap");
     const result = await retryOn(
       () =>
