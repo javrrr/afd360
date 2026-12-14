@@ -113,6 +113,129 @@ describe("RelationshipResource.create", () => {
     expect(rel["cardinality"]).toBe("ManyToOne");
     expect(rel["dataSpaceName"]).toBe("default");
   });
+
+  it("retries transient 400 'No ObjectSourceTargetMap is ACTIVE' after fresh Mapping create", async () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = mockCtx();
+      const create = ctx.client.dataModelObjects.createRelationships as ReturnType<typeof vi.fn>;
+      create
+        .mockRejectedValueOnce({
+          status: 400,
+          body: [
+            {
+              errorCode: "INVALID_INPUT",
+              message:
+                "No ObjectSourceTargetMap is ACTIVE for the DMO: A__dlm. Check that the mapping is active for the DMO in Data Streams.",
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          relationships: [
+            {
+              id: "rel-after-retry",
+              name: "B_fk_c_rel_B_dlm_999",
+              sourceField: { name: "B_fk__c" },
+              sourceObject: { name: "A__dlm" },
+              targetField: { name: "Id__c" },
+              targetObject: { name: "B__dlm" },
+              cardinality: "ManyToOne",
+            },
+          ],
+        });
+
+      const promise = RelationshipResource.create(ctx, {
+        sourceObjectName: "A__dlm",
+        targetObjectName: "B__dlm",
+        sourceFieldName: "B_fk__c",
+        targetFieldName: "Id__c",
+        cardinality: "ManyToOne",
+        relationshipOwner: "DataCloud",
+        dataSpace: "default",
+      });
+      await vi.runAllTimersAsync();
+      const out = await promise;
+      expect(out.id).toBe("rel-after-retry");
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rethrows after exhausting the 6-attempt retry budget on persistent 400 'No ObjectSourceTargetMap'", async () => {
+    vi.useFakeTimers();
+    try {
+      const ctx = mockCtx();
+      const create = ctx.client.dataModelObjects.createRelationships as ReturnType<typeof vi.fn>;
+      const activeErr = {
+        status: 400,
+        body: [
+          {
+            errorCode: "INVALID_INPUT",
+            message: "No ObjectSourceTargetMap is ACTIVE for the DMO: A__dlm.",
+          },
+        ],
+      };
+      create.mockRejectedValue(activeErr);
+
+      const promise = RelationshipResource.create(ctx, {
+        sourceObjectName: "A__dlm",
+        targetObjectName: "B__dlm",
+        sourceFieldName: "B_fk__c",
+        targetFieldName: "Id__c",
+        cardinality: "ManyToOne",
+        relationshipOwner: "DataCloud",
+        dataSpace: "default",
+      });
+      const caught = promise.catch((e) => e);
+      await vi.runAllTimersAsync();
+      expect(await caught).toEqual(activeErr);
+      expect(create).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does NOT retry unrelated 400 errors or non-400 errors containing the substring", async () => {
+    const ctx = mockCtx();
+    const create = ctx.client.dataModelObjects.createRelationships as ReturnType<typeof vi.fn>;
+    const badFieldErr = {
+      status: 400,
+      body: [{ errorCode: "INVALID_INPUT", message: "Unknown field B_fk__c on A__dlm" }],
+    };
+    create.mockRejectedValueOnce(badFieldErr);
+
+    await expect(
+      RelationshipResource.create(ctx, {
+        sourceObjectName: "A__dlm",
+        targetObjectName: "B__dlm",
+        sourceFieldName: "B_fk__c",
+        targetFieldName: "Id__c",
+        cardinality: "ManyToOne",
+        relationshipOwner: "DataCloud",
+        dataSpace: "default",
+      }),
+    ).rejects.toEqual(badFieldErr);
+    expect(create).toHaveBeenCalledTimes(1);
+
+    const forbiddenErr = {
+      status: 403,
+      body: [{ errorCode: "FORBIDDEN", message: "No ObjectSourceTargetMap access" }],
+    };
+    create.mockRejectedValueOnce(forbiddenErr);
+    await expect(
+      RelationshipResource.create(ctx, {
+        sourceObjectName: "A__dlm",
+        targetObjectName: "B__dlm",
+        sourceFieldName: "B_fk__c",
+        targetFieldName: "Id__c",
+        cardinality: "ManyToOne",
+        relationshipOwner: "DataCloud",
+        dataSpace: "default",
+      }),
+    ).rejects.toEqual(forbiddenErr);
+    expect(create).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("RelationshipResource.delete", () => {

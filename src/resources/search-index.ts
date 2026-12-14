@@ -117,6 +117,12 @@ export interface SearchIndexProps {
   /** Extra fields on the embedding row. C3: must include at least one entry; defaults to the source DMO PK. */
   readonly vectorRelatedFields?: ReadonlyArray<VectorRelatedField>;
   readonly vectorEmbedding?: VectorEmbeddingConfig;
+  /**
+   * Data space for the search index. Only `"default"` is supported by the
+   * Connect REST `POST /ssot/search-index` endpoint (the API has no dataSpace
+   * input field and always creates indexes in `"default"`). Passing any
+   * non-default value throws at construct time.
+   */
   readonly dataSpace?: string;
   readonly dependsOn?: ReadonlyArray<Construct>;
 }
@@ -480,6 +486,15 @@ export class SearchIndex extends Construct {
       similarityMetric: props.vectorEmbedding?.similarityMetric ?? "COSINE",
     };
 
+    const dataSpace = props.dataSpace ?? "default";
+    if (dataSpace !== "default") {
+      throw new Error(
+        `SearchIndex "${id}": non-default dataSpace "${dataSpace}" is not supported by the ` +
+          `Connect REST POST /ssot/search-index endpoint (the API has no dataSpace input field ` +
+          `and always creates indexes in "default"). Omit dataSpace or set it to "default".`,
+      );
+    }
+
     const resolved: Mutable<SearchIndexResourceProps> = {
       developerName: this.devName,
       label,
@@ -493,7 +508,7 @@ export class SearchIndex extends Construct {
       fields: props.fields,
       vectorRelatedFields,
       vectorEmbedding,
-      dataSpace: props.dataSpace ?? "default",
+      dataSpace,
     };
     if (props.description !== undefined) resolved.description = props.description;
     this.props = resolved;

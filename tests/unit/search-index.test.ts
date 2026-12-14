@@ -148,6 +148,22 @@ describe("SearchIndex construct", () => {
     });
     expect(si.dependsOn).toContain(dmo);
   });
+
+  it("rejects non-default dataSpace at construct time instead of silently dropping it on the wire (FL-3)", () => {
+    const app = new App();
+    const stack = new Stack(app, "S", { targetOrg: "x" });
+    const dmo = new DMO(stack, "D", {
+      fields: [{ name: "Id", dataType: "Text", isPrimaryKey: true }],
+    });
+    expect(
+      () =>
+        new SearchIndex(stack, "CustomSpaceIdx", {
+          sourceDmo: dmo,
+          dataSpace: "analytics_space",
+          fields: [{ fieldDeveloperName: "Id__c" }],
+        }),
+    ).toThrow(/dataSpace/i);
+  });
 });
 
 describe("SearchIndexResource.create — payload shape", () => {
