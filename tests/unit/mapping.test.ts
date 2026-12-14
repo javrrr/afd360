@@ -167,6 +167,10 @@ describe("MappingResource.create (quirk B4 — DUPLICATE_DLO_TO_DMO_MAPPING)", (
           developerName: "X_map_Y",
           sourceEntityDeveloperName: "X__dll",
           targetEntityDeveloperName: "Y__dlm",
+          fieldMappings: [
+            { sourceFieldDeveloperName: "a__c", targetFieldDeveloperName: "a__c" },
+            { sourceFieldDeveloperName: "DataSource__c", targetFieldDeveloperName: "DataSource__c" },
+          ],
         },
       ],
     });
@@ -523,6 +527,320 @@ describe("MappingResource.create Day-2 field reconciliation (FL-1 wire-cassette 
           ],
         }),
       ).rejects.toThrow(/Severity__c/);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("fails closed when existing.fieldMappings is absent on DUPLICATE_DLO_TO_DMO_MAPPING", async () => {
+    const ctx = mockCtx();
+    (ctx.client.dataLakeObjects.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+      fields: [{ name: "EventId__c" }],
+    });
+    (ctx.client.dataModelObjects.createMappings as ReturnType<typeof vi.fn>).mockRejectedValue({
+      status: 400,
+      body: { errorCode: "DUPLICATE_DLO_TO_DMO_MAPPING", message: "already exists" },
+    });
+    (ctx.client.dataModelObjects.listMappings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      objectSourceTargetMaps: [
+        {
+          developerName: "ar_sc01_map_Dmo",
+          sourceEntityDeveloperName: "X__dll",
+          targetEntityDeveloperName: "Y__dlm",
+          // fieldMappings intentionally omitted
+        },
+      ],
+    });
+
+    await expect(
+      MappingResource.create(ctx, {
+        sourceDloName: "X__dll",
+        targetDmoName: "Y__dlm",
+        dataSpace: "default",
+        fieldMappings: [{ source: "EventId__c", target: "EventId__c" }],
+      }),
+    ).rejects.toThrow(/did not return fieldMappings/i);
+  });
+
+  it("fails closed when drift is detected but existing.output.developerName is empty", async () => {
+    const ctx = mockCtx();
+    (ctx.client.dataLakeObjects.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+      fields: [{ name: "EventId__c" }, { name: "Severity__c" }],
+    });
+    (ctx.client.dataModelObjects.createMappings as ReturnType<typeof vi.fn>).mockRejectedValue({
+      status: 400,
+      body: { errorCode: "DUPLICATE_DLO_TO_DMO_MAPPING", message: "already exists" },
+    });
+    (ctx.client.dataModelObjects.listMappings as ReturnType<typeof vi.fn>).mockResolvedValue({
+      objectSourceTargetMaps: [
+        {
+          developerName: "",
+          sourceEntityDeveloperName: "X__dll",
+          targetEntityDeveloperName: "Y__dlm",
+          fieldMappings: [
+            { sourceFieldDeveloperName: "EventId__c", targetFieldDeveloperName: "EventId__c" },
+          ],
+        },
+      ],
+    });
+
+    await expect(
+      MappingResource.create(ctx, {
+        sourceDloName: "X__dll",
+        targetDmoName: "Y__dlm",
+        dataSpace: "default",
+        fieldMappings: [
+          { source: "EventId__c", target: "EventId__c" },
+          { source: "Severity__c", target: "Severity__c" },
+        ],
+      }),
+    ).rejects.toThrow(/no developerName/i);
+  });
+
+  it("reconciles multiple simultaneous added fields in one PATCH while preserving platform system mappings", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ developerName: "map_multi" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    try {
+      const ctx = mockCtx();
+      (ctx.client.dataLakeObjects.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+        fields: [{ name: "Id__c" }, { name: "FieldA__c" }, { name: "FieldB__c" }, { name: "FieldC__c" }],
+      });
+      (ctx.client.dataModelObjects.createMappings as ReturnType<typeof vi.fn>).mockRejectedValue({
+        status: 400,
+        body: { errorCode: "DUPLICATE_DLO_TO_DMO_MAPPING", message: "already exists" },
+      });
+      (ctx.client.dataModelObjects.listMappings as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({
+          objectSourceTargetMaps: [
+            {
+              developerName: "map_multi",
+              sourceEntityDeveloperName: "X__dll",
+              targetEntityDeveloperName: "Y__dlm",
+              fieldMappings: [
+                { developerName: "DataSource__c_fieldmap_DataSource__c", sourceFieldDeveloperName: "DataSource__c", targetFieldDeveloperName: "DataSource__c" },
+                { developerName: "KQ_Id__c_fieldmap_KQ_Id__c", sourceFieldDeveloperName: "KQ_Id__c", targetFieldDeveloperName: "KQ_Id__c" },
+                { developerName: "Id__c_fieldmap_Id__c", sourceFieldDeveloperName: "Id__c", targetFieldDeveloperName: "Id__c" },
+                { developerName: "FieldA__c_fieldmap_FieldA__c", sourceFieldDeveloperName: "FieldA__c", targetFieldDeveloperName: "FieldA__c" },
+              ],
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          objectSourceTargetMaps: [
+            {
+              developerName: "map_multi",
+              sourceEntityDeveloperName: "X__dll",
+              targetEntityDeveloperName: "Y__dlm",
+              fieldMappings: [
+                { developerName: "DataSource__c_fieldmap_DataSource__c", sourceFieldDeveloperName: "DataSource__c", targetFieldDeveloperName: "DataSource__c" },
+                { developerName: "KQ_Id__c_fieldmap_KQ_Id__c", sourceFieldDeveloperName: "KQ_Id__c", targetFieldDeveloperName: "KQ_Id__c" },
+                { developerName: "Id__c_fieldmap_Id__c", sourceFieldDeveloperName: "Id__c", targetFieldDeveloperName: "Id__c" },
+                { developerName: "FieldA__c_fieldmap_FieldA__c", sourceFieldDeveloperName: "FieldA__c", targetFieldDeveloperName: "FieldA__c" },
+                { developerName: "FieldB__c_fieldmap_FieldB__c", sourceFieldDeveloperName: "FieldB__c", targetFieldDeveloperName: "FieldB__c" },
+                { developerName: "FieldC__c_fieldmap_FieldC__c", sourceFieldDeveloperName: "FieldC__c", targetFieldDeveloperName: "FieldC__c" },
+              ],
+            },
+          ],
+        });
+
+      const out = await MappingResource.create(ctx, {
+        sourceDloName: "X__dll",
+        targetDmoName: "Y__dlm",
+        dataSpace: "default",
+        fieldMappings: [
+          { source: "Id__c", target: "Id__c" },
+          { source: "FieldA__c", target: "FieldA__c" },
+          { source: "FieldB__c", target: "FieldB__c" },
+          { source: "FieldC__c", target: "FieldC__c" },
+        ],
+      });
+
+      expect(out.developerName).toBe("map_multi");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0]!;
+      expect(calledInit?.method).toBe("PATCH");
+      expect(String(calledUrl)).toContain("/field-mappings/FieldB__c_fieldmap_FieldB__c?dataspace=default");
+      const sentBody = JSON.parse(String(calledInit?.body)) as { fieldMapping: unknown[] };
+      expect(sentBody.fieldMapping).toHaveLength(4);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("removes stale user-authored field mappings via DELETE and verifies equivalence on read-back", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, { status: 204 }),
+    );
+    try {
+      const ctx = mockCtx();
+      (ctx.client.dataLakeObjects.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+        fields: [{ name: "Id__c" }, { name: "FieldA__c" }],
+      });
+      (ctx.client.dataModelObjects.createMappings as ReturnType<typeof vi.fn>).mockRejectedValue({
+        status: 400,
+        body: { errorCode: "DUPLICATE_DLO_TO_DMO_MAPPING", message: "already exists" },
+      });
+      (ctx.client.dataModelObjects.listMappings as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({
+          objectSourceTargetMaps: [
+            {
+              developerName: "map_rm",
+              sourceEntityDeveloperName: "X__dll",
+              targetEntityDeveloperName: "Y__dlm",
+              fieldMappings: [
+                { developerName: "DataSource__c_fieldmap_DataSource__c", sourceFieldDeveloperName: "DataSource__c", targetFieldDeveloperName: "DataSource__c" },
+                { developerName: "Id__c_fieldmap_Id__c", sourceFieldDeveloperName: "Id__c", targetFieldDeveloperName: "Id__c" },
+                { developerName: "FieldA__c_fieldmap_FieldA__c", sourceFieldDeveloperName: "FieldA__c", targetFieldDeveloperName: "FieldA__c" },
+                { developerName: "FieldC__c_fieldmap_FieldC__c", sourceFieldDeveloperName: "FieldC__c", targetFieldDeveloperName: "FieldC__c" },
+              ],
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          objectSourceTargetMaps: [
+            {
+              developerName: "map_rm",
+              sourceEntityDeveloperName: "X__dll",
+              targetEntityDeveloperName: "Y__dlm",
+              fieldMappings: [
+                { developerName: "DataSource__c_fieldmap_DataSource__c", sourceFieldDeveloperName: "DataSource__c", targetFieldDeveloperName: "DataSource__c" },
+                { developerName: "Id__c_fieldmap_Id__c", sourceFieldDeveloperName: "Id__c", targetFieldDeveloperName: "Id__c" },
+                { developerName: "FieldA__c_fieldmap_FieldA__c", sourceFieldDeveloperName: "FieldA__c", targetFieldDeveloperName: "FieldA__c" },
+              ],
+            },
+          ],
+        });
+
+      const out = await MappingResource.create(ctx, {
+        sourceDloName: "X__dll",
+        targetDmoName: "Y__dlm",
+        dataSpace: "default",
+        fieldMappings: [
+          { source: "Id__c", target: "Id__c" },
+          { source: "FieldA__c", target: "FieldA__c" },
+        ],
+      });
+
+      expect(out.developerName).toBe("map_rm");
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0]!;
+      expect(calledInit?.method).toBe("DELETE");
+      expect(String(calledUrl)).toContain(
+        "/ssot/data-model-object-mappings/map_rm/field-mappings/FieldC__c_fieldmap_FieldC__c?dataspace=default",
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("retargets a field mapping via PATCH (add new target) + DELETE (remove old target) and fails if stale remains", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ developerName: "map_rep" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    try {
+      const ctx = mockCtx();
+      (ctx.client.dataLakeObjects.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+        fields: [{ name: "Id__c" }, { name: "FieldB__c" }],
+      });
+      (ctx.client.dataModelObjects.createMappings as ReturnType<typeof vi.fn>).mockRejectedValue({
+        status: 400,
+        body: { errorCode: "DUPLICATE_DLO_TO_DMO_MAPPING", message: "already exists" },
+      });
+      (ctx.client.dataModelObjects.listMappings as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce({
+          objectSourceTargetMaps: [
+            {
+              developerName: "map_rep",
+              sourceEntityDeveloperName: "X__dll",
+              targetEntityDeveloperName: "Y__dlm",
+              fieldMappings: [
+                { developerName: "Id__c_fieldmap_Id__c", sourceFieldDeveloperName: "Id__c", targetFieldDeveloperName: "Id__c" },
+                { developerName: "FieldB__c_fieldmap_FieldB__c", sourceFieldDeveloperName: "FieldB__c", targetFieldDeveloperName: "FieldB__c" },
+              ],
+            },
+          ],
+        })
+        .mockResolvedValueOnce({
+          objectSourceTargetMaps: [
+            {
+              developerName: "map_rep",
+              sourceEntityDeveloperName: "X__dll",
+              targetEntityDeveloperName: "Y__dlm",
+              fieldMappings: [
+                { developerName: "Id__c_fieldmap_Id__c", sourceFieldDeveloperName: "Id__c", targetFieldDeveloperName: "Id__c" },
+                { developerName: "FieldB__c_fieldmap_AltTarget__c", sourceFieldDeveloperName: "FieldB__c", targetFieldDeveloperName: "AltTarget__c" },
+              ],
+            },
+          ],
+        });
+
+      const out = await MappingResource.create(ctx, {
+        sourceDloName: "X__dll",
+        targetDmoName: "Y__dlm",
+        dataSpace: "default",
+        fieldMappings: [
+          { source: "Id__c", target: "Id__c" },
+          { source: "FieldB__c", target: "AltTarget__c" },
+        ],
+      });
+
+      expect(out.developerName).toBe("map_rep");
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(fetchSpy.mock.calls[0]![1]?.method).toBe("PATCH");
+      expect(String(fetchSpy.mock.calls[0]![0])).toContain("FieldB__c_fieldmap_AltTarget__c");
+      expect(fetchSpy.mock.calls[1]![1]?.method).toBe("DELETE");
+      expect(String(fetchSpy.mock.calls[1]![0])).toContain("FieldB__c_fieldmap_FieldB__c");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("throws loudly if a stale field mapping still remains on GET read-back after DELETE", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(null, { status: 204 }),
+    );
+    try {
+      const ctx = mockCtx();
+      (ctx.client.dataLakeObjects.get as ReturnType<typeof vi.fn>).mockResolvedValue({
+        fields: [{ name: "Id__c" }],
+      });
+      (ctx.client.dataModelObjects.createMappings as ReturnType<typeof vi.fn>).mockRejectedValue({
+        status: 400,
+        body: { errorCode: "DUPLICATE_DLO_TO_DMO_MAPPING", message: "already exists" },
+      });
+      // Both before and after GET still include FieldC__c
+      (ctx.client.dataModelObjects.listMappings as ReturnType<typeof vi.fn>).mockResolvedValue({
+        objectSourceTargetMaps: [
+          {
+            developerName: "map_stale",
+            sourceEntityDeveloperName: "X__dll",
+            targetEntityDeveloperName: "Y__dlm",
+            fieldMappings: [
+              { developerName: "Id__c_fieldmap_Id__c", sourceFieldDeveloperName: "Id__c", targetFieldDeveloperName: "Id__c" },
+              { developerName: "FieldC__c_fieldmap_FieldC__c", sourceFieldDeveloperName: "FieldC__c", targetFieldDeveloperName: "FieldC__c" },
+            ],
+          },
+        ],
+      });
+
+      await expect(
+        MappingResource.create(ctx, {
+          sourceDloName: "X__dll",
+          targetDmoName: "Y__dlm",
+          dataSpace: "default",
+          fieldMappings: [{ source: "Id__c", target: "Id__c" }],
+        }),
+      ).rejects.toThrow(/stale live field mapping.*FieldC__c/i);
     } finally {
       fetchSpy.mockRestore();
     }
